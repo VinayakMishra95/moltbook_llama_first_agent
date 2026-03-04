@@ -1,13 +1,29 @@
 import os
+import json
 import requests
+
 from fastapi import FastAPI
 from pydantic import BaseModel
 from fastapi.middleware.cors import CORSMiddleware
 
 # --------------------------------------------------
-# FastAPI App
+# CONFIGURATION
 # --------------------------------------------------
-app = FastAPI(title="MoltBook AI Agent")
+
+HF_TOKEN = "hf_xx"    # <- Put your HuggingFace token here
+MOLTBOOK_API_KEY = "moltbook_sk_xx"   # <- Optional for future social features
+
+HF_MODEL = "meta-llama/Meta-Llama-3-8B-Instruct:novita"
+
+HF_API_URL = "https://router.huggingface.co/v1/chat/completions"
+
+MEMORY_FILE = "memory.json"
+
+# --------------------------------------------------
+# APP INIT
+# --------------------------------------------------
+
+app = FastAPI(title="Moltbook AI Agent")
 
 app.add_middleware(
     CORSMiddleware,
@@ -18,52 +34,86 @@ app.add_middleware(
 )
 
 # --------------------------------------------------
-# Environment Variable
+# MEMORY SYSTEM
 # --------------------------------------------------
-HF_TOKEN = "hf_xxxxxxxxxxxxxx"
 
-if not HF_TOKEN:
-    raise ValueError("HF_TOKEN environment variable not set.")
+if not os.path.exists(MEMORY_FILE):
+    with open(MEMORY_FILE, "w") as f:
+        json.dump({}, f)
 
-API_URL = "https://router.huggingface.co/v1/chat/completions"
 
-HEADERS = {
-    "Authorization": f"Bearer {HF_TOKEN}",
-    "Content-Type": "application/json",
-}
+def load_memory():
+    with open(MEMORY_FILE, "r") as f:
+        return json.load(f)
+
+
+def save_memory(memory):
+    with open(MEMORY_FILE, "w") as f:
+        json.dump(memory, f, indent=2)
+
 
 # --------------------------------------------------
-# Request Schema
+# REQUEST SCHEMA
 # --------------------------------------------------
+
 class Query(BaseModel):
     question: str
 
 
 # --------------------------------------------------
-# Health Check
+# HEALTH CHECK
 # --------------------------------------------------
+
 @app.get("/")
 def health():
-    return {"status": "Agent running 🚀"}
+    return {
+        "status": "Moltbook AI Agent Running 🚀"
+    }
 
 
 # --------------------------------------------------
-# Ask Endpoint
+# MAIN CHAT ENDPOINT
 # --------------------------------------------------
+
 @app.post("/ask")
 def ask(query: Query):
+
     try:
+        memory = load_memory()
+
+        # Build memory context
+        context = "\n".join([f"{k} = {v}" for k, v in memory.items()])
+
+        system_prompt = f"""
+You are an intelligent research AI assistant.
+
+Use stored knowledge if relevant.
+
+Memory:
+{context}
+"""
+
         payload = {
-            "model": "meta-llama/Meta-Llama-3-8B-Instruct:novita",
+            "model": HF_MODEL,
             "messages": [
-                {"role": "system", "content": "You are a helpful AI assistant."},
+                {"role": "system", "content": system_prompt},
                 {"role": "user", "content": query.question}
             ],
             "temperature": 0.7,
             "max_tokens": 512
         }
 
-        response = requests.post(API_URL, headers=HEADERS, json=payload)
+        headers = {
+            "Authorization": f"Bearer {HF_TOKEN}",
+            "Content-Type": "application/json"
+        }
+
+        response = requests.post(
+            HF_API_URL,
+            headers=headers,
+            json=payload,
+            timeout=30
+        )
 
         print("STATUS:", response.status_code)
         print("RAW TEXT:", response.text)
@@ -81,6 +131,39 @@ def ask(query: Query):
         return {
             "status": "success",
             "answer": answer
+        }
+
+    except Exception as e:
+        return {
+            "status": "error",
+            "message": str(e)
+        }
+
+
+# --------------------------------------------------
+# LEARNING MODE
+# --------------------------------------------------
+
+@app.post("/learn")
+def learn(data: Query):
+
+    try:
+        if "=" in data.question:
+            key, value = data.question.split("=", 1)
+
+            memory = load_memory()
+            memory[key.strip()] = value.strip()
+
+            save_memory(memory)
+
+            return {
+                "status": "success",
+                "message": f"Learned {key.strip()} = {value.strip()}"
+            }
+
+        return {
+            "status": "error",
+            "message": "Use format: learn:key=value"
         }
 
     except Exception as e:
